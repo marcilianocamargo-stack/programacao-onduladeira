@@ -246,6 +246,7 @@ details .corpo.card{box-shadow:none;border:0;border-radius:0;padding:10px 0 14px
           <div><label>Produto</label><select id="fProduto" onchange="aoMudarProduto()"></select></div>
           <div><label>Quantidade de chapas</label><input type="number" id="fQtde" inputmode="numeric" min="1" required oninput="verificaDuplicidade()"></div>
         </div>
+        <div id="avisoPapel"></div>
         <div class="row">
           <div><label>Largura (mm)</label><input type="number" id="fLarg" inputmode="numeric" min="1" required oninput="recalcula()"></div>
           <div><label>Comprimento / facão (mm)</label><input type="number" id="fCompr" inputmode="numeric" min="1" required oninput="recalcula()"></div>
@@ -790,7 +791,7 @@ function trocaAba(qual) {
 /* ---------- formulário Nova OF ---------- */
 function montaProdutos() {
   const sel = $('fProduto');
-  sel.innerHTML = '';
+  sel.innerHTML = '<option value="">— escolha o papel —</option>';   // nunca escolhe papel sozinho
   db.produtos.forEach(p => p.ondas.forEach(o => {
     const op = document.createElement('option');
     op.value = p.cod + '|' + o;
@@ -799,12 +800,49 @@ function montaProdutos() {
   }));
 }
 
+/* Papel que o PEDIDO do cliente pede (vindo da fila OCR). Serve para barrar o lançamento
+   quando o papel escolhido no formulário é outro. */
+let papelPedido = null;          // {produto, onda, texto}; produto/onda nulos quando o papel não existe no cadastro
+let papelDivergenteOk = false;   // operador marcou "confirmei com o cliente"
+function papelEscolhido() { return $('fProduto').value; }
+function papelDiverge() {
+  if (!papelPedido) return false;
+  const sel = papelEscolhido();
+  if (!sel) return false;
+  return !(papelPedido.produto && sel === papelPedido.produto + '|' + papelPedido.onda);
+}
+function nomePapelSel() {
+  const [c, o] = papelEscolhido().split('|');
+  return c + (o === 'D' ? '' : '-' + o);
+}
+function atualizaAvisoPapel() {
+  const el = $('avisoPapel');
+  if (!el) return;
+  const ped = papelPedido ? String(papelPedido.texto || '').replace(/</g, '&lt;') : '';
+  if (!papelEscolhido()) {
+    el.innerHTML = papelPedido
+      ? '<div class="aviso ruim">⚠️ <b>Nenhum papel foi escolhido.</b> O pedido pede <b>' + ped + '</b>' +
+        (papelPedido.produto ? '' : ' (não existe no cadastro)') + '. Confirme com o cliente e escolha o papel certo.</div>'
+      : '';
+  } else if (papelDiverge()) {
+    el.innerHTML = '<div class="aviso ruim">🚫 <b>PAPEL DIFERENTE DO PEDIDO!</b> O pedido pede <b>' + ped +
+      '</b> e você escolheu <b>' + nomePapelSel() + '</b>.' +
+      '<label style="display:flex;gap:8px;align-items:center;margin-top:8px;font-weight:700;text-transform:none;letter-spacing:0">' +
+      '<input type="checkbox" id="chkPapelDif" style="width:auto"' + (papelDivergenteOk ? ' checked' : '') +
+      ' onchange="papelDivergenteOk=this.checked"> Já confirmei com o cliente: usar ' + nomePapelSel() + ' mesmo assim</label></div>';
+  } else if (papelPedido) {
+    el.innerHTML = '<div class="aviso bom">✓ Papel confere com o pedido (' + ped + ').</div>';
+  } else el.innerHTML = '';
+}
+
 function aoMudarProduto() {
   const [cod] = $('fProduto').value.split('|');
   const p = produto(cod);
-  const nomes = p.tipo === 'D' ? CAMADAS_D : CAMADAS_S;
   const cont = $('camposPapeis');
   cont.innerHTML = '';
+  papelDivergenteOk = false;   // trocou o papel: a confirmação anterior não vale mais
+  if (!p) { atualizaAvisoPapel(); recalcula(); return; }
+  const nomes = p.tipo === 'D' ? CAMADAS_D : CAMADAS_S;
   nomes.forEach((nome, i) => {
     const lb = document.createElement('label'); lb.textContent = nome;
     const sel = document.createElement('select');
@@ -819,13 +857,14 @@ function aoMudarProduto() {
     sel.value = (p.rec && p.rec[i] && papel(p.rec[i])) ? p.rec[i] : db.papeis[0].cod;
     cont.appendChild(lb); cont.appendChild(sel);
   });
+  atualizaAvisoPapel();
   recalcula();
 }
 
 function ofDoForm() {
   const [cod, onda] = $('fProduto').value.split('|');
   const p = produto(cod);
-  const n = p.tipo === 'D' ? 5 : 3;
+  const n = p && p.tipo === 'D' ? 5 : 3;
   const papeis = [];
   for (let i = 0; i < n; i++) papeis.push($('fPapel' + i) ? $('fPapel' + i).value : null);
   return {
@@ -975,6 +1014,12 @@ function recalcula() {
   $('avisoLimites').innerHTML = fora.length
     ? '<div class="aviso ruim">⚠️ Fora dos limites técnicos: ' + fora.join('; ') + '.</div>' : '';
 
+  if (!produto(of.produto)) {   // sem papel escolhido: não calcula nada (nem chuta um papel)
+    $('regua').innerHTML = ''; $('avisoColuna').innerHTML = ''; $('paleteInfo').innerHTML = '';
+    $('avisoVinco').innerHTML = ''; $('resumoCalc').innerHTML = '';
+    verificaDuplicidade();
+    return;
+  }
   const c = calcOF(of);
 
   // régua da bobina
@@ -1037,6 +1082,18 @@ function recalcula() {
 async function salvaOF(ev) {
   ev.preventDefault();
   const of = ofDoForm();
+  if (!of.produto) {
+    alert('🚫 PAPEL NÃO ESCOLHIDO\n\nEscolha o papel (produto) do pedido antes de registrar.' +
+      (papelPedido ? '\n\nO pedido pede: ' + papelPedido.texto : ''));
+    $('fProduto').focus();
+    return false;
+  }
+  if (papelDiverge() && !papelDivergenteOk) {
+    alert('🚫 PAPEL DIFERENTE DO PEDIDO\n\nO pedido pede: ' + papelPedido.texto + '\nVocê escolheu: ' + nomePapelSel() +
+      '\n\nNada foi registrado. Corrija o papel — ou, se já confirmou com o cliente, marque a caixa "Já confirmei com o cliente".');
+    $('avisoPapel').scrollIntoView({ block: 'center', behavior: 'smooth' });
+    return false;
+  }
   if (!of.bobina) { alert('Informe o formato da bobina.'); return false; }
   const v = validaVinco(of.vinco, of.larg);
   if (!v.ok && v.soma != null && !confirm('A soma dos vincos não fecha com a largura. Registrar mesmo assim?')) return false;
@@ -1077,6 +1134,7 @@ async function salvaOF(ev) {
 
 function limpaForm() {
   idNovoPendente = null;
+  papelPedido = null; papelDivergenteOk = false;
   $('formOF').reset();
   $('fEditId').value = '';
   $('fVinco').value = 'x';
@@ -1109,6 +1167,7 @@ function editaOF(id) {
   const o = db.ofs.find(x => x.id === id);
   if (!o) return;
   trocaAba('nova');
+  papelPedido = null; papelDivergenteOk = false;
   $('fEditId').value = o.id; $('fData').value = o.data; $('fCliente').value = o.cliente;
   $('fOF').value = o.of; $('fOC').value = o.oc || ''; $('fProduto').value = o.produto + '|' + o.onda;
   $('fQtde').value = o.qtde; $('fLarg').value = o.larg; $('fCompr').value = o.compr;
@@ -2156,6 +2215,8 @@ async function mostraItemFila(idx) {
   if (idx < 0 || idx >= filaOCR.length) return;
   filaIdx = idx;
   const item = filaOCR[idx];
+  papelPedido = null; papelDivergenteOk = false;   // cada item começa sem papel herdado do anterior
+  $('fProduto').value = ''; aoMudarProduto();
 
   // — Contadores de progresso —
   const total = filaOCR.length;
@@ -2212,8 +2273,11 @@ async function mostraItemFila(idx) {
     const d = item.dados;
     const prodLabel = d.produto && d.onda ? `${d.produto} onda ${d.onda}` : '';
     const tipLabel  = d.tipoPapelOriginal && d.tipoPapelOriginal !== prodLabel ? ` <span style="color:var(--tinta2)">(${d.tipoPapelOriginal})</span>` : '';
+    const noCad     = d.produto && d.onda && db.produtos.some(p => p.cod === d.produto && p.ondas.includes(d.onda));
     const semProd   = !d.produto && d.tipoPapelOriginal
       ? `<span style="color:var(--alerta)">⚠️ Produto não identificado: ${d.tipoPapelOriginal} — selecione manualmente.</span>` : '';
+    const forCad    = (d.produto && !noCad)
+      ? `<br><span style="color:var(--alerta);font-weight:700">🚫 O papel ${prodLabel} NÃO existe no cadastro — nenhum papel foi preenchido. Confirme com o cliente.</span>` : '';
     prev.innerHTML = `<div style="position:relative;background:var(--campo);border:1px solid var(--linha);border-radius:10px;
       padding:8px 12px;font-size:12.5px;line-height:2">
       <div style="position:absolute;right:12px;bottom:10px">${botaoRegistrarTopo()}</div>
@@ -2221,7 +2285,7 @@ async function mostraItemFila(idx) {
       <b>OC:</b> ${d.oc} &nbsp;·&nbsp; <b>Qtde:</b> ${d.qtde} chapas<br>
       <b>Largura:</b> ${d.larg} mm &nbsp;·&nbsp; <b>Comprimento:</b> ${d.compr} mm<br>
       <b>Vinco:</b> ${d.vinco === 'x' ? 'Liso (sem vinco)' : d.vinco}<br>
-      ${prodLabel ? `<b>Produto:</b> ${prodLabel}${tipLabel}` : semProd}
+      ${prodLabel ? `<b>Produto:</b> ${prodLabel}${tipLabel}${forCad}` : semProd}
     </div>`;
     autoPreencheFila(item.dados);
   } else if (item.texto) {
@@ -2284,11 +2348,19 @@ function autoPreencheFila(dados) {
   Object.entries(mapa).forEach(([k, id]) => {
     if (dados[k] != null && String(dados[k]).trim() !== '') { $(id).value = dados[k]; tocou = true; }
   });
+  // Papel: só preenche se o papel do pedido existir EXATAMENTE no cadastro; senão fica em branco
+  // (antes caía no 1º da lista, P25B, e passava batido).
+  const texto = String(dados.tipoPapelOriginal || '').trim() ||
+    (dados.produto ? dados.produto + (dados.onda === 'D' ? '' : '-' + (dados.onda || '')) : '');
+  papelPedido = texto ? { produto: dados.produto || null, onda: dados.onda || null, texto } : null;
+  let val = '';
   if (dados.produto && dados.onda) {
-    const val = dados.produto + '|' + dados.onda;
-    const opt = $('fProduto').querySelector(`option[value="${CSS.escape(val)}"]`);
-    if (opt) { $('fProduto').value = val; aoMudarProduto(); }
+    const v = dados.produto + '|' + dados.onda;
+    if ($('fProduto').querySelector(`option[value="${CSS.escape(v)}"]`)) val = v;
   }
+  if (!val && papelPedido && dados.produto) papelPedido.produto = null;   // existe no pedido, mas não no cadastro
+  $('fProduto').value = val;
+  aoMudarProduto();   // zera confirmação, redesenha aviso de papel e recalcula
   if (tocou) recalcula();
   verificaDuplicidade();
 }
