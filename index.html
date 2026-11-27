@@ -447,6 +447,7 @@ const SEED = {
   ofAtual: null, // nº de OF (Ordem de Fabricação/FSC) reservado para a programação em aberto neste aparelho
   produtos: [
     { cod: 'P25',  tipo: 'S', ondas: ['B', 'C'], colMin: 2.5, gramB: 320, gramC: 330, rec: ['TPQ100', 'TPQ100', 'TPQ100'] },
+    { cod: 'P25 KRAFT', tipo: 'S', ondas: ['B', 'C'], colMin: 2.5, gramB: 320, gramC: 330, rec: ['KSZ100', 'TPQ100', 'TPQ100'] },
     { cod: 'P30',  tipo: 'S', ondas: ['B', 'C'], colMin: 3.0, gramB: 330, gramC: 340, rec: ['TPQ100', 'TPQ100', 'TPQ100'] },
     { cod: 'P35',  tipo: 'S', ondas: ['B', 'C'], colMin: 3.5, gramB: 345, gramC: 354, rec: ['TLQ110', 'TPQ100', 'TPQ100'] },
     { cod: 'P40',  tipo: 'S', ondas: ['B', 'C'], colMin: 4.0, gramB: 355, gramC: 365, rec: ['TLQ110', 'TPQ100', 'TLQ110'] },
@@ -548,6 +549,16 @@ function migraDb() {
       db.produtos.splice(i >= 0 ? i + 1 : db.produtos.length, 0, novo);
     }
     db.v = 13;
+  }
+  if (db.v < 14) {  // migração: novo produto P25 KRAFT (capa kraft) — aparece como "P25B KRAFT"/"P25C KRAFT";
+                    // gramatura igual à do P25 (mesma decisão do app de Etiquetas)
+    if (!db.produtos.some(p => p.cod === 'P25 KRAFT')) {
+      const i = db.produtos.findIndex(p => p.cod === 'P25');
+      const novo = { cod: 'P25 KRAFT', tipo: 'S', ondas: ['B', 'C'], colMin: 2.5, gramB: 320, gramC: 330,
+                     rec: ['KSZ100', 'TPQ100', 'TPQ100'] };
+      db.produtos.splice(i >= 0 ? i + 1 : db.produtos.length, 0, novo);
+    }
+    db.v = 14;
   }
   salva();
 }
@@ -682,7 +693,15 @@ const fmt = (n, d = 1) => (n == null || isNaN(n)) ? '—' : n.toLocaleString('pt
 const fmt0 = n => fmt(n, 0);
 function papel(cod) { return db.papeis.find(p => p.cod === cod); }
 function produto(cod) { return db.produtos.find(p => p.cod === cod); }
-function poCodigo(of) { return of.produto + (of.onda === 'D' ? '' : of.onda); }
+/* Nome do papel: a onda entra logo depois do código base e antes do complemento.
+   "P25"+"C" → "P25C" · "P25 KRAFT"+"C" → "P25C KRAFT" · sep '-' → "P25-C KRAFT" · dupla → só o código. */
+function codPapel(cod, onda, sep = '') {
+  cod = String(cod || '');
+  const i = cod.indexOf(' ');
+  const base = i < 0 ? cod : cod.slice(0, i), resto = i < 0 ? '' : cod.slice(i);
+  return base + (onda === 'D' || !onda ? '' : sep + onda) + resto;
+}
+function poCodigo(of) { return codPapel(of.produto, of.onda); }
 function dataBR(iso) {
   if (!iso) return '—';
   const [a, m, d] = iso.split('-');
@@ -795,7 +814,7 @@ function montaProdutos() {
   db.produtos.forEach(p => p.ondas.forEach(o => {
     const op = document.createElement('option');
     op.value = p.cod + '|' + o;
-    op.textContent = p.cod + (o === 'D' ? ' (dupla)' : o);
+    op.textContent = o === 'D' ? p.cod + ' (dupla)' : codPapel(p.cod, o);
     sel.appendChild(op);
   }));
 }
@@ -813,7 +832,7 @@ function papelDiverge() {
 }
 function nomePapelSel() {
   const [c, o] = papelEscolhido().split('|');
-  return c + (o === 'D' ? '' : '-' + o);
+  return codPapel(c, o, '-');
 }
 function atualizaAvisoPapel() {
   const el = $('avisoPapel');
@@ -2009,6 +2028,7 @@ function adicionarFila() {
 
 /* Interpreta "Tipo de Papel" do OCR → {produto, onda} compatível com o cadastro.
    Exemplos: "P60-C"→P60|C · "P25B"→P25|B · "PW40B"→PW40|B · "P55-D onda BC"→P55D|D
+   "P25-C KRAFT"/"P25C CAPA KRAFT"→"P25 KRAFT"|C
    "PO60-C"/"PO50-B" são leituras OCR de "P60-C"/"P50-B" (O confundido com 0).
    Aceita com ou sem separador entre número e onda (P25B e P25-B são equivalentes). */
 function parseTipoPapel(tipo) {
@@ -2029,7 +2049,9 @@ function parseTipoPapel(tipo) {
   if (m) {
     let pref = m[1].toUpperCase();
     if (pref === 'O') pref = '';           // "PO" é ruído OCR
-    return { produto: 'P' + pref + m[2], onda: m[3].toUpperCase() };
+    // "P25-C KRAFT", "P25C CAPA KRAFT" → produto "P25 KRAFT" (só para o P comum; PK já é kraft)
+    const kraft = !pref && /KRAFT/i.test(t) ? ' KRAFT' : '';
+    return { produto: 'P' + pref + m[2] + kraft, onda: m[3].toUpperCase() };
   }
   return null;
 }
@@ -2351,7 +2373,7 @@ function autoPreencheFila(dados) {
   // Papel: só preenche se o papel do pedido existir EXATAMENTE no cadastro; senão fica em branco
   // (antes caía no 1º da lista, P25B, e passava batido).
   const texto = String(dados.tipoPapelOriginal || '').trim() ||
-    (dados.produto ? dados.produto + (dados.onda === 'D' ? '' : '-' + (dados.onda || '')) : '');
+    (dados.produto ? codPapel(dados.produto, dados.onda, '-') : '');
   papelPedido = texto ? { produto: dados.produto || null, onda: dados.onda || null, texto } : null;
   let val = '';
   if (dados.produto && dados.onda) {
