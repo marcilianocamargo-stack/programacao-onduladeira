@@ -460,6 +460,8 @@ const SEED = {
     { cod: 'P85',  tipo: 'S', ondas: ['B', 'C'], colMin: 8.5, gramB: 560, gramC: 576, rec: ['TLQ165', 'TLQ165', 'TLQ165'] },
     { cod: 'PW40', tipo: 'S', ondas: ['B'],      colMin: 4.0, gramB: 365, gramC: 375, rec: ['WTL120', 'TPQ100', 'TLQ100'] },
     { cod: 'PW50', tipo: 'S', ondas: ['B'],      colMin: 5.0, gramB: 400, gramC: 420, rec: ['WTL120', 'TLQ110', 'TLQ110'] },
+    { cod: 'PW40 SZ', tipo: 'S', ondas: ['B'],   colMin: 4.0, gramB: 365, gramC: 375, rec: ['WTL120', 'TPQ100', 'TLQ100'] },
+    { cod: 'PW50 SZ', tipo: 'S', ondas: ['B'],   colMin: 5.0, gramB: 400, gramC: 420, rec: ['WTL120', 'TLQ110', 'TLQ110'] },
     { cod: 'PK40', tipo: 'S', ondas: ['B'],      colMin: 4.0, gramB: 345, gramC: 355, rec: ['KSZ100', 'TLQ110', 'TLQ110'] },
     { cod: 'PK45', tipo: 'S', ondas: ['B'],      colMin: 4.5, gramB: 378, gramC: 389, rec: ['KSZ110', 'TLQ110', 'TLQ110'] },
     { cod: 'PK50', tipo: 'S', ondas: ['B'],      colMin: 5.0, gramB: 408, gramC: 419, rec: ['KSZ110', 'TLQ110', 'TLQ125'] },
@@ -559,6 +561,20 @@ function migraDb() {
       db.produtos.splice(i >= 0 ? i + 1 : db.produtos.length, 0, novo);
     }
     db.v = 14;
+  }
+  if (db.v < 15) {  // migração: papel com SIZE (sizing, tratamento diferente) — PW40 SZ / PW50 SZ,
+                    // aparecem como "PW40B SZ"/"PW50B SZ"; gramatura e receita copiadas do PW40/PW50 do cadastro
+    ['PW40', 'PW50'].forEach(base => {
+      const cod = base + ' SZ';
+      if (db.produtos.some(p => p.cod === cod)) return;
+      const ref = db.produtos.find(p => p.cod === base);
+      let ultimoPW = -1;   // entra logo depois do último PW de onda simples (PW40, PW50, PW40 SZ…)
+      db.produtos.forEach((p, i) => { if (/^PW\d+( SZ)?$/.test(p.cod)) ultimoPW = i; });
+      const novo = ref ? Object.assign(JSON.parse(JSON.stringify(ref)), { cod })
+                       : JSON.parse(JSON.stringify(SEED.produtos.find(p => p.cod === cod)));
+      db.produtos.splice(ultimoPW >= 0 ? ultimoPW + 1 : db.produtos.length, 0, novo);
+    });
+    db.v = 15;
   }
   salva();
 }
@@ -2028,7 +2044,7 @@ function adicionarFila() {
 
 /* Interpreta "Tipo de Papel" do OCR → {produto, onda} compatível com o cadastro.
    Exemplos: "P60-C"→P60|C · "P25B"→P25|B · "PW40B"→PW40|B · "P55-D onda BC"→P55D|D
-   "P25-C KRAFT"/"P25C CAPA KRAFT"→"P25 KRAFT"|C
+   "P25-C KRAFT"/"P25C CAPA KRAFT"→"P25 KRAFT"|C · "PW50-B SZ"→"PW50 SZ"|B
    "PO60-C"/"PO50-B" são leituras OCR de "P60-C"/"P50-B" (O confundido com 0).
    Aceita com ou sem separador entre número e onda (P25B e P25-B são equivalentes). */
 function parseTipoPapel(tipo) {
@@ -2051,7 +2067,9 @@ function parseTipoPapel(tipo) {
     if (pref === 'O') pref = '';           // "PO" é ruído OCR
     // "P25-C KRAFT", "P25C CAPA KRAFT" → produto "P25 KRAFT" (só para o P comum; PK já é kraft)
     const kraft = !pref && /KRAFT/i.test(t) ? ' KRAFT' : '';
-    return { produto: 'P' + pref + m[2] + kraft, onda: m[3].toUpperCase() };
+    // "PW50-B SZ", "PW50B SIZE" → produto "PW50 SZ" (papel com sizing)
+    const sz = /(^|[^A-Z])SZ([^A-Z]|$)|SIZ/i.test(t.slice(m.index + m[0].length)) ? ' SZ' : '';
+    return { produto: 'P' + pref + m[2] + kraft + sz, onda: m[3].toUpperCase() };
   }
   return null;
 }
